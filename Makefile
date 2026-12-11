@@ -16,8 +16,8 @@ include $(DEVKITARM)/ds_rules
 # DATA is a list of directories containing binary files embedded using bin2o
 # GRAPHICS is a list of directories containing image files to be converted with grit
 #---------------------------------------------------------------------------------
-TARGET   := project-ds
-BUILD    := build
+TARGET   := project-ds-drastic
+BUILD    := build-r62
 SOURCES  := src libogg/src vorbis/lib
 INCLUDES := include libogg/include vorbis/include vorbis/lib
 DATA     := data
@@ -115,6 +115,8 @@ else
 # main targets
 #---------------------------------------------------------------------------------
 $(OUTPUT).nds: $(OUTPUT).elf
+	ndstool -c $@ -9 $< -7 $(DEVKITPRO)/libnds/default.elf -b $(GAME_ICON) "$(GAME_TITLE);$(GAME_SUBTITLE1);$(GAME_SUBTITLE2)" -d ../romfs
+	@echo built ... $(notdir $@)
 $(OUTPUT).elf: $(OFILES)
 
 #---------------------------------------------------------------------------------

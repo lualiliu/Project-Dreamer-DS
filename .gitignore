@@ -1,6 +1,14 @@
 /build
 /build-conv
+/build-r62
+/sdk-build
+/sdk-r62
 /converter
 /converter.exe
 /project-ds.elf
 /project-ds.nds
+/romfs
+/*.nds
+/*.elf
+/*.arm7
+/*.arm9

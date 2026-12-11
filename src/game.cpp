@@ -54,6 +54,7 @@
 #include "audio.h"
 #include "database.h"
 #include "menu.h"
+#include "video.h"
 
 #define PI 3.14159
 #define FRAME_TIME 1672
@@ -423,8 +424,9 @@ static void updateChart()
 
             case 0x19: // Music play
             {
-                // Start playing the song
+                // Start playing the song and background video
                 playSong(songName);
+                playVideo(songName);
                 break;
             }
 
@@ -459,7 +461,9 @@ void gameLoop()
 
     while (true)
     {
-        // Update the song and chart
+        // Update the song, video, and chart
+        updateSong();
+        updateVideo();
         updateSong();
         updateChart();
 
@@ -894,7 +898,8 @@ void gameLoop()
 
 void gameReset()
 {
-    // Reset the current chart
+    // Reset the current chart and stop any background video
+    stopVideo();
     notes.clear();
     counter = 1;
     timer = 0;

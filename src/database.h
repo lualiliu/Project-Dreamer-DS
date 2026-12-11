@@ -25,7 +25,7 @@
 
 struct SongData
 {
-    std::string name;
+    char name[64] = {};
     std::vector<std::string> lyrics;
 
     union

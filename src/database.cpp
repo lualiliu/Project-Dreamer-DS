@@ -35,6 +35,32 @@ static const std::string diffs[] =
 
 SongData songData[1000];
 
+static void formatNameToBuf(const char *src, char *dst, size_t dstCap)
+{
+    size_t out = 0;
+    bool prevSpace = true;
+    for (size_t i = 0; src[i] != '\0' && src[i] != '\n' && src[i] != '\r' && out + 1 < dstCap; i++)
+    {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch >= 128)
+            ch = ' ';
+        if (ch == ' ')
+        {
+            if (prevSpace)
+                continue;
+            prevSpace = true;
+        }
+        else
+        {
+            prevSpace = false;
+        }
+        dst[out++] = (char)ch;
+    }
+    while (out > 0 && dst[out - 1] == ' ')
+        out--;
+    dst[out] = '\0';
+}
+
 static void formatString(std::string &string)
 {
     for (auto c = string.begin(); c != string.end();)
@@ -50,89 +76,99 @@ static void formatString(std::string &string)
             c++;
     }
 
-    // Remove the terminating newline character
-    string.erase(string.end() - 1);
+    // Remove trailing CR/LF characters safely
+    while (!string.empty() && (string.back() == '\n' || string.back() == '\r'))
+        string.pop_back();
+}
+
+extern "C" int nitroListDir(const char *path, void (*cb)(const char *name, void *user), void *user);
+
+static void loadDbFile(const char *rawName, void *user)
+{
+    (void)user;
+    std::string name = (std::string)"nitro:/db/" + rawName;
+    if (name.length() >= 4 && name.substr(name.length() - 4) == ".txt")
+    {
+        if (FILE *file = fopen(name.c_str(), "r"))
+        {
+            char line[512];
+            while (fgets(line, 512, file))
+            {
+                std::string str = line;
+                if (str.length() > 20 && str.substr(7, 13) == "song_name_en=")
+                {
+                    // Set a song name directly into inline fixed buffer (no heap alloc)
+                    int id = std::stoi(str.substr(3, 3));
+                    if (id >= 0 && id < 1000)
+                    {
+                        char tmp[64];
+                        formatNameToBuf(line + 20, tmp, sizeof(tmp));
+                        if (tmp[0] != '\0')
+                        {
+                            for (size_t k = 0; k < sizeof(tmp); k++)
+                            {
+                                songData[id].name[k] = tmp[k];
+                                if (tmp[k] == '\0')
+                                    break;
+                            }
+                        }
+                    }
+                }
+                else if (str.length() > 20 && str.substr(7, 9) == "lyric_en.")
+                {
+                    // Set a song lyric from the database
+                    std::string lyric = str.substr(20);
+                    formatString(lyric);
+                    std::vector<std::string> &lyrics = songData[std::stoi(str.substr(3, 3))].lyrics;
+                    size_t index = std::stoi(str.substr(16, 3));
+                    lyrics.resize(index + 1);
+                    lyrics[index] = lyric;
+                }
+                else if (str.length() > 41 && str.substr(7, 24) == "difficulty.easy.0.level=")
+                {
+                    // Set an easy difficulty level as fixed-point with a 1-bit fractional
+                    uint8_t diff = std::stoi(str.substr(37, 2)) * 2 + std::stoi(str.substr(40, 1)) / 5;
+                    songData[std::stoi(str.substr(3, 3))].diffEasy = diff;
+                }
+                else if (str.length() > 43 && str.substr(7, 26) == "difficulty.normal.0.level=")
+                {
+                    // Set a normal difficulty level as fixed-point with a 1-bit fractional
+                    uint8_t diff = std::stoi(str.substr(39, 2)) * 2 + std::stoi(str.substr(42, 1)) / 5;
+                    songData[std::stoi(str.substr(3, 3))].diffNorm = diff;
+                }
+                else if (str.length() > 41 && str.substr(7, 24) == "difficulty.hard.0.level=")
+                {
+                    // Set a hard difficulty level as fixed-point with a 1-bit fractional
+                    uint8_t diff = std::stoi(str.substr(37, 2)) * 2 + std::stoi(str.substr(40, 1)) / 5;
+                    songData[std::stoi(str.substr(3, 3))].diffHard = diff;
+                }
+                else if (str.length() > 44 && str.substr(7, 27) == "difficulty.extreme.0.level=")
+                {
+                    // Set an extreme difficulty level as fixed-point with a 1-bit fractional
+                    uint8_t diff = std::stoi(str.substr(40, 2)) * 2 + std::stoi(str.substr(43, 1)) / 5;
+                    songData[std::stoi(str.substr(3, 3))].diffExtr = diff;
+                }
+                else if (str.length() > 44 && str.substr(7, 27) == "difficulty.extreme.1.level=")
+                {
+                    // Set an extra extreme difficulty level as fixed-point with a 1-bit fractional
+                    uint8_t diff = std::stoi(str.substr(40, 2)) * 2 + std::stoi(str.substr(43, 1)) / 5;
+                    songData[std::stoi(str.substr(3, 3))].diffExEx = diff;
+                }
+            }
+
+            fclose(file);
+        }
+    }
 }
 
 void databaseInit()
 {
     // Assign default song names as fallbacks
     for (size_t i = 0; i < 1000; i++)
-    {
-        std::string num = std::to_string(i);
-        songData[i].name = "pv_" + std::string(3 - num.length(), '0') + num;
-    }
+        snprintf(songData[i].name, sizeof(songData[i].name), "pv_%03u", (unsigned)i);
 
-    // Scan database files (.txt) for English song information
-    if (DIR *dir = opendir("/project-ds/db"))
-    {
-        while (dirent *entry = readdir(dir))
-        {
-            std::string name = (std::string)"/project-ds/db/" + entry->d_name;
-            if (name.substr(name.length() - 4) == ".txt")
-            {
-                if (FILE *file = fopen(name.c_str(), "r"))
-                {
-                    char line[512];
-                    while (fgets(line, 512, file))
-                    {
-                        std::string str = line;
-                        if (str.length() > 20 && str.substr(7, 13) == "song_name_en=")
-                        {
-                            // Set a song name from the database
-                            std::string name = str.substr(20);
-                            formatString(name);
-                            songData[std::stoi(str.substr(3, 3))].name = name;
-                        }
-                        else if (str.length() > 20 && str.substr(7, 9) == "lyric_en.")
-                        {
-                            // Set a song lyric from the database
-                            std::string lyric = str.substr(20);
-                            formatString(lyric);
-                            std::vector<std::string> &lyrics = songData[std::stoi(str.substr(3, 3))].lyrics;
-                            size_t index = std::stoi(str.substr(16, 3));
-                            lyrics.resize(index + 1);
-                            lyrics[index] = lyric;
-                        }
-                        else if (str.length() > 41 && str.substr(7, 24) == "difficulty.easy.0.level=")
-                        {
-                            // Set an easy difficulty level as fixed-point with a 1-bit fractional
-                            uint8_t diff = std::stoi(str.substr(37, 2)) * 2 + std::stoi(str.substr(40, 1)) / 5;
-                            songData[std::stoi(str.substr(3, 3))].diffEasy = diff;
-                        }
-                        else if (str.length() > 43 && str.substr(7, 26) == "difficulty.normal.0.level=")
-                        {
-                            // Set a normal difficulty level as fixed-point with a 1-bit fractional
-                            uint8_t diff = std::stoi(str.substr(39, 2)) * 2 + std::stoi(str.substr(42, 1)) / 5;
-                            songData[std::stoi(str.substr(3, 3))].diffNorm = diff;
-                        }
-                        else if (str.length() > 41 && str.substr(7, 24) == "difficulty.hard.0.level=")
-                        {
-                            // Set a hard difficulty level as fixed-point with a 1-bit fractional
-                            uint8_t diff = std::stoi(str.substr(37, 2)) * 2 + std::stoi(str.substr(40, 1)) / 5;
-                            songData[std::stoi(str.substr(3, 3))].diffHard = diff;
-                        }
-                        else if (str.length() > 44 && str.substr(7, 27) == "difficulty.extreme.0.level=")
-                        {
-                            // Set an extreme difficulty level as fixed-point with a 1-bit fractional
-                            uint8_t diff = std::stoi(str.substr(40, 2)) * 2 + std::stoi(str.substr(43, 1)) / 5;
-                            songData[std::stoi(str.substr(3, 3))].diffExtr = diff;
-                        }
-                        else if (str.length() > 44 && str.substr(7, 27) == "difficulty.extreme.1.level=")
-                        {
-                            // Set an extra extreme difficulty level as fixed-point with a 1-bit fractional
-                            uint8_t diff = std::stoi(str.substr(40, 2)) * 2 + std::stoi(str.substr(43, 1)) / 5;
-                            songData[std::stoi(str.substr(3, 3))].diffExEx = diff;
-                        }
-                    }
-
-                    fclose(file);
-                }
-            }
-        }
-
-        closedir(dir);
-    }
+    // Scan database files (.txt) directly from NitroFS FNT
+    nitroListDir("nitro:/db", loadDbFile, nullptr);
 
     // Load saved score information from file if it exists
     if (FILE *file = fopen("/project-ds/scores.txt", "r"))

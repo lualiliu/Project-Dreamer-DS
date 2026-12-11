@@ -35,6 +35,7 @@
 #include "audio.h"
 #include "database.h"
 #include "game.h"
+#include "video.h"
 
 static const char a[] = {' ', '>'};
 
@@ -55,7 +56,6 @@ static size_t selection = 0;
 static int lagConfigMs = 0;
 
 static int bg = 0;
-static uint16_t bgLine = 0;
 
 static void sortSongs()
 {
@@ -74,8 +74,10 @@ static void sortSongs()
             // Sort alphabetically in alphabetical mode, or as a fallback if difficulties match
             if (mode || diffA == diffB)
             {
-                std::string &nameA = songData[std::stoi(a)].name;
-                std::string &nameB = songData[std::stoi(b)].name;
+                const char *nameA = songData[std::stoi(a)].name;
+                const char *nameB = songData[std::stoi(b)].name;
+                size_t lenA = strlen(nameA);
+                size_t lenB = strlen(nameB);
                 size_t j = 0, k = 0;
 
                 // Define a table of custom character priorities for sorting
@@ -92,14 +94,18 @@ static void sortSongs()
                     17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,  0,  0,  0,  0,  0, // 0x70-0x7F
                 };
 
+                // Guard against empty song names
+                if (lenA == 0 || lenB == 0)
+                    return lenA < lenB;
+
                 // Ignore leading characters that aren't letters or numbers in the first string
                 while (!prios[(uint8_t)nameA[j]])
-                    if (++j == nameA.length())
+                    if (++j == lenA)
                         return true;
 
                 // Ignore leading characters that aren't letters or numbers in the second string
                 while (!prios[(uint8_t)nameB[k]])
-                    if (++k == nameB.length())
+                    if (++k == lenB)
                         return false;
 
                 while (true)
@@ -107,9 +113,9 @@ static void sortSongs()
                     // Search the strings until a non-matching priority is found
                     if (prios[(uint8_t)nameA[j]] == prios[(uint8_t)nameB[k]])
                     {
-                        if (++j == nameA.length())
+                        if (++j == lenA)
                             return true;
-                        if (++k == nameB.length())
+                        if (++k == lenB)
                             return false;
                         continue;
                     }
@@ -125,50 +131,77 @@ static void sortSongs()
     }
 }
 
-static void bgHBlank()
+static void clearMenuText()
 {
-    if (REG_VCOUNT == 0)
+    uint16_t *map = BG_MAP_RAM_SUB(16);
+    uint16_t blank = (uint16_t)((15 << 12) | ' ');
+    for (int i = 0; i < 32 * 24; i++)
+        map[i] = blank;
+}
+
+static void drawMenuText(int row, int col, uint16_t pal, const char *str)
+{
+    if (row < 0 || row >= 24)
+        return;
+    uint16_t *map = BG_MAP_RAM_SUB(16);
+    uint16_t base = (uint16_t)(pal << 12);
+    for (int i = 0; str[i] && (col + i) < 32; i++)
     {
-        // Reset the background at the start of the frame
-        bgTransform[bg]->dy = 0;
-        bgShow(bg);
+        uint8_t ch = (uint8_t)str[i];
+        if (ch < 32 || ch >= 128)
+            ch = ' ';
+        map[row * 32 + col + i] = base | ch;
     }
-    else if (REG_VCOUNT == 172)
+}
+
+static void drawMenuCards(size_t visibleCount, size_t selectedRow)
+{
+    uint16_t *vram = bgGetGfxPtr(bg);
+    if (!vram)
+        return;
+
+    // BG3 is 256x256 8bpp (128 uint16_t per line)
+    for (int i = 0; i < 128 * 192; i++)
+        vram[i] = 0x0000;
+
+    for (size_t row = 0; row < visibleCount; row++)
     {
-        // Disable the background at the end of the list
-        bgHide(bg);
+        uint16_t fill = (row == selectedRow) ? 0x0202 : 0x0101;
+        int yStart = 8 + row * 24;
+        int yEnd = yStart + 21; // 3px gap between cards
+        for (int y = yStart; y < yEnd && y < 192; y++)
+        {
+            uint16_t *line = vram + y * 128;
+            for (int x = 2; x < 126; x++)
+                line[x] = fill;
+        }
     }
-    else if (REG_VCOUNT % (8 * 3) == 3)
+}
+
+extern "C" int nitroListDir(const char *path, void (*cb)(const char *name, void *user), void *user);
+
+static void onDscFile(const char *rawName, void *user)
+{
+    (void)user;
+    std::string name = rawName;
+    if (name.length() > 6 && name.substr(0, 3) == "pv_" && name[3] >= '0' && name[3] <= '9' &&
+        name[4] >= '0' && name[4] <= '9' && name[5] >= '0' && name[5] <= '9')
     {
-        // Adjust the background at every list item based on if it's selected
-        bgTransform[bg]->dy = ((REG_VCOUNT == bgLine) ? 4 : (8 * 3 + 4)) << 8;
+        for (int i = 0; i < 5; i++)
+        {
+            if (name.substr(6) == ends[i])
+            {
+                charts[i].push_back(name.substr(3, 3));
+                break;
+            }
+        }
     }
 }
 
 void menuInit()
 {
-    // Scan chart files (.dsc) and build song ID lists for each difficulty
-    if (DIR *dir = opendir("/project-ds/dsc"))
-    {
-        while (dirent *entry = readdir(dir))
-        {
-            std::string name = entry->d_name;
-            if (name.length() > 6 && name.substr(0, 3) == "pv_" && name[3] >= '0' && name[3] <= '9' &&
-                name[4] >= '0' && name[4] <= '9' && name[5] >= '0' && name[5] <= '9')
-            {
-                for (int i = 0; i < 5; i++)
-                {
-                    if (name.substr(6) == ends[i])
-                    {
-                        charts[i].push_back(name.substr(3, 3));
-                        break;
-                    }
-                }
-            }
-        }
-
-        closedir(dir);
-    }
+    // Scan chart files (.dsc) directly from NitroFS FNT
+    nitroListDir("nitro:/dsc", onDscFile, nullptr);
 
     sortSongs();
 
@@ -179,17 +212,14 @@ void menuInit()
     menuGfx[3] = initObjBitmap(&oamSub, sadBitmap,  sadBitmapLen,  SpriteSize_32x8);
     menuGfx[4] = initObjBitmap(&oamSub, missBitmap, missBitmapLen, SpriteSize_32x8);
 
-    // Prepare the song list background
-    bg = bgInitSub(3, BgType_Bmp8, BgSize_B8_128x128, 7, 0);
-    dmaCopy(song_listBitmap, bgGetGfxPtr(bg), song_listBitmapLen);
-    dmaCopy(song_listPal, BG_PALETTE_SUB, 3 * sizeof(uint16_t));
-    bgSetRotateScale(bg, 0, 1 << 7, 1 << 8);
+    // Prepare the song list background (256x256 8bpp at 64KB..128KB, clear of consoleInit)
+    bg = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 4, 0);
+    bgSetPriority(bg, 3);
+    bgHide(bg);
     bgUpdate();
-
-    // Set and enable the H-blank interrupt
-    irqSet(IRQ_HBLANK, bgHBlank);
-    REG_DISPSTAT |= BIT(4);
 }
+
+extern "C" void nitroPrintDebug();
 
 void songList()
 {
@@ -197,27 +227,36 @@ void songList()
     oamClear(&oamSub, 0, 0);
     oamUpdate(&oamSub);
 
-    // Ensure there are files present
-    if (charts[0].empty() && charts[1].empty() && charts[2].empty() && charts[3].empty() && charts[4].empty())
+    // Ensure there are files present (Normal difficulty only)
+    difficulty = 1;
+    showMenuBackground();
+
+    if (charts[difficulty].empty())
     {
         bgHide(bg);
         consoleClear();
-        printf("No DSC files found.\n");
-        printf("Place them in '/project-ds/dsc'.\n");
+        printf("\x1b[36mNo DSC files found.\n");
+        printf("\x1b[37mPlace them in 'romfs/dsc'.\n\n");
+        nitroPrintDebug();
 
         // Do nothing since there are no files to show
         while (true)
             swiWaitForVBlank();
     }
 
-    irqEnable(IRQ_HBLANK);
+    // Miku-themed sub-screen palette
+    BG_PALETTE_SUB[0] = ARGB16(1,  2,  5,  7); // Deep dark teal background
+    BG_PALETTE_SUB[1] = ARGB16(1,  4, 10, 13); // Unselected song card
+    BG_PALETTE_SUB[2] = ARGB16(1,  2, 16, 15); // Selected song card (rich Miku teal, high contrast for white text)
+
+    bgShow(bg);
 
     uint8_t frames = 1;
 
     // Show the file browser
     while (true)
     {
-        consoleClear();
+        clearMenuText();
 
         // Calculate the offset to display the files from
         size_t offset = 0;
@@ -229,46 +268,71 @@ void songList()
                 offset = selection - 2;
         }
 
-        // Define accent colors for each difficulty
-        static const uint16_t pal[] =
-        {
-            ARGB16(1,  0, 19, 23), // Easy
-            ARGB16(1,  3, 22,  1), // Normal
-            ARGB16(1, 26, 18,  0), // Hard
-            ARGB16(1, 27,  0,  4), // Extreme
-            ARGB16(1, 21,  2, 28)  // Extra Extreme
-        };
-
-        // Adjust the background to reflect the current selections
-        BG_PALETTE_SUB[2] = pal[difficulty];
-        bgLine = charts[difficulty].empty() ? -1 : ((selection - offset) * 8 * 3 + 3);
+        // Draw card backgrounds for the visible songs
+        size_t visibleCount = std::min(charts[difficulty].size(), 7U);
+        drawMenuCards(visibleCount, selection - offset);
 
         // Display a section of songs and their data around the current selection
-        for (size_t i = offset; i < offset + std::min(charts[difficulty].size(), 7U); i++)
+        for (size_t i = offset; i < offset + visibleCount; i++)
         {
             SongData &data = songData[std::stoi(charts[difficulty][i])];
-            printf("\x1b[30m\x1b[%d;%dH%s", (i - offset) * 3 + 1, (i == selection), data.name.substr(0, 26).c_str());
-            printf("\x1b[%d;%dH%4.1f", (i - offset) * 3 + 1, 27 + (i == selection), ((float)((data.difficulty >> (difficulty * 5)) & 0x1F)) / 2);
-            printf("\x1b[%d;%dH%07lupt", (i - offset) * 3 + 2, 10 + (i == selection), data.scores[difficulty]);
-            printf("\x1b[%d;%dH%6.2f%%", (i - offset) * 3 + 2, 20 + (i == selection), data.clears[difficulty]);
-            static const char *ranks[5] = { "", "(S)", "(G)", "(E)", "(P)" };
-            printf("\x1b[%d;%dH%s", (i - offset) * 3 + 2, 28 + (i == selection), ranks[data.ranks[difficulty]]);
+            bool selected = (i == selection);
+            uint16_t namePal = 15; // Bright white
+            uint16_t infoPal = selected ? 15 : 14; // White when selected, bright cyan otherwise
+            int row = (i - offset) * 3 + 1;
+
+            char titleBuf[31];
+            snprintf(titleBuf, sizeof(titleBuf), "%.30s", data.name);
+            drawMenuText(row, 1, namePal, titleBuf);
+
+            char infoBuf[40];
+            snprintf(infoBuf, sizeof(infoBuf), "%07lupt  %6.2f%% %s",
+                data.scores[difficulty], data.clears[difficulty],
+                (const char *[]){ "", "(S)", "(G)", "(E)", "(P)" }[data.ranks[difficulty]]);
+            drawMenuText(row + 1, 7, infoPal, infoBuf);
         }
 
-        // Display the difficulty tabs
-        printf("\x1b[39m\x1b[23;0H%cEasy %cNormal %cHard %cExtrm %cExEx", a[difficulty == 0],
-            a[difficulty == 1], a[difficulty == 2], a[difficulty == 3], a[difficulty == 4]);
+        // Display bottom controls hint
+        drawMenuText(23, 1, 14, "[A/Touch]");
+        drawMenuText(23, 11, 15, "Play");
+        drawMenuText(23, 18, 14, "[Y]");
+        drawMenuText(23, 22, 15, "Sort");
 
         uint16_t down = 0;
         uint16_t held = 0;
+        touchPosition touch = {};
+        bool touchSelect = false;
+        bool touchPlay = false;
+        size_t touchedIndex = selection;
         keysDown();
 
-        // Wait for button input
-        while (!(down & (KEY_A | KEY_Y | KEY_LEFT | KEY_RIGHT)) && !(held & (KEY_UP | KEY_DOWN)))
+        // Wait for button or touch input
+        while (!(down & (KEY_A | KEY_Y | KEY_TOUCH)) && !(held & (KEY_UP | KEY_DOWN)))
         {
             scanKeys();
             down = keysDown();
             held = keysHeld();
+
+            if (down & KEY_TOUCH)
+            {
+                touchRead(&touch);
+                if (touch.py >= 8 && touch.py < 8 + (int)(visibleCount * 24))
+                {
+                    size_t tapped = offset + (touch.py - 8) / 24;
+                    if (tapped < charts[difficulty].size())
+                    {
+                        if (tapped == selection)
+                            touchPlay = true;
+                        else
+                        {
+                            touchedIndex = tapped;
+                            touchSelect = true;
+                        }
+                        break;
+                    }
+                }
+                down &= ~KEY_TOUCH;
+            }
 
             // On the first frame inputs are released, start playing a song preview
             if (!(held & (KEY_UP | KEY_DOWN)) && frames > 0)
@@ -276,7 +340,7 @@ void songList()
                 frames = 0;
                 if (!charts[difficulty].empty())
                 {
-                    std::string name = "/project-ds/pcm/pv_" + charts[difficulty][selection] + ".pcm";
+                    std::string name = "nitro:/pcm/pv_" + charts[difficulty][selection] + ".pcm";
                     playSong(name);
                 }
             }
@@ -287,16 +351,22 @@ void songList()
 
         stopSong();
 
-        if (down & KEY_A)
+        if ((down & KEY_A) || touchPlay)
         {
             // Select the current song and close the menu
             if (!charts[difficulty].empty())
             {
+                printf("\x1b[39m");
                 consoleClear();
                 bgHide(bg);
-                irqDisable(IRQ_HBLANK);
+                hideMenuBackground();
                 break;
             }
+        }
+        else if (touchSelect)
+        {
+            selection = touchedIndex;
+            frames = 1;
         }
         else if (down & KEY_Y)
         {
@@ -305,26 +375,6 @@ void songList()
             {
                 sortSongs();
                 selection = 0;
-            }
-        }
-        else if (down & KEY_LEFT)
-        {
-            // Move the difficulty selection left with wraparound
-            if (frames++ == 0)
-            {
-                selection = 0;
-                if (difficulty-- == 0)
-                    difficulty = 4;
-            }
-        }
-        else if (down & KEY_RIGHT)
-        {
-            // Move the difficulty selection right with wraparound
-            if (frames++ == 0)
-            {
-                selection = 0;
-                if (++difficulty == 5)
-                    difficulty = 0;
             }
         }
         else if (held & KEY_UP)
@@ -342,9 +392,9 @@ void songList()
     }
 
     // Infer names for all the files that might need to be accessed
-    std::string dscName = "/project-ds/dsc/pv_" + charts[difficulty][selection] + ends[difficulty];
-    std::string oggName = "/project-ds/ogg/pv_" + charts[difficulty][selection] + ".ogg";
-    std::string pcmName = "/project-ds/pcm/pv_" + charts[difficulty][selection] + ".pcm";
+    std::string dscName = "nitro:/dsc/pv_" + charts[difficulty][selection] + ends[difficulty];
+    std::string oggName = "nitro:/ogg/pv_" + charts[difficulty][selection] + ".ogg";
+    std::string pcmName = "nitro:/pcm/pv_" + charts[difficulty][selection] + ".pcm";
 
     // Try to convert the song if it wasn't found
     FILE *song = fopen(pcmName.c_str(), "rb");
@@ -357,6 +407,10 @@ void songList()
 void retryMenu(bool pause)
 {
     stopSong();
+    if (pause)
+        pauseVideo();
+    else
+        stopVideo();
     uint32_t selection = !pause;
     uint8_t frames = 1;
 
@@ -391,12 +445,14 @@ void retryMenu(bool pause)
             {
                 case 0: // Resume Game
                     resumeSong();
+                    resumeVideo();
                     break;
 
                 case 2: // Lag Config
                     continue;
 
                 case 3: // Return to Song List
+                    stopVideo();
                     songList();
                 case 1: // Retry
                     gameReset();
@@ -449,24 +505,16 @@ void retryMenu(bool pause)
 void resultsScreen(Results *results, bool fail)
 {
     stopSong();
+    stopVideo();
 
     // Clear the bottom screen
     oamClear(&oamSub, 0, 0);
     oamUpdate(&oamSub);
     consoleClear();
 
-    const std::string diffs[5] =
-    {
-        "EASY",
-        "NORMAL",
-        "HARD",
-        "EXTREME",
-        "EX EXTREME"
-    };
-
-    // Show the difficulty and song name at the top
+    // Show the song name at the top
     SongData &data = songData[std::stoi(charts[difficulty][selection])];
-    printf("\x1b[0;0H%s - %s", diffs[difficulty].c_str(), data.name.substr(0, 29 - diffs[difficulty].length()).c_str());
+    printf("\x1b[36m\x1b[0;0H%.32s\x1b[39m", data.name);
 
     static uint8_t percents[5][3] =
     {
