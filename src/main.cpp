@@ -29,7 +29,7 @@
 #include "menu.h"
 #include "video.h"
 
-int main()
+int main(int argc, char **argv)
 {
     defaultExceptionHandler();
 
@@ -48,7 +48,7 @@ int main()
     consoleInit(nullptr, 0, BgType_Text4bpp, BgSize_T_256x256, 16, 0, false, true);
     sysSetBusOwners(true, true);
 
-    if (!nitroFSInit(nullptr))
+    if (!nitroFSInit((argc > 0 && argv) ? argv : nullptr))
     {
         printf("nitroFSInit failed!\n");
         while (true)

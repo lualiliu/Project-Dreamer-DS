@@ -5,6 +5,7 @@
 #include <strings.h>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
+#include <fat.h>
 #include <nds.h>
 
 struct NitroFile
@@ -27,6 +28,9 @@ static uint32_t fntSize = 0;
 static uint32_t *fatData = nullptr;
 static uint32_t fatCount = 0;
 
+static FILE *romFile = nullptr;
+static uint32_t romFilePos = 0xFFFFFFFFu;
+
 static uint32_t cacheSector = 0xFFFFFFFFu;
 static uint32_t cacheBuf[128] __attribute__((aligned(4)));
 
@@ -39,6 +43,20 @@ static void readCardSector(uint32_t sectorOffset, uint32_t *dst128)
 
 static void readCardBytes(uint32_t offset, void *outBuf, size_t len)
 {
+    if (romFile)
+    {
+        if (romFilePos != offset)
+        {
+            fseek(romFile, static_cast<long>(offset), SEEK_SET);
+            romFilePos = offset;
+        }
+        size_t got = fread(outBuf, 1, len, romFile);
+        romFilePos += static_cast<uint32_t>(got);
+        if (got < len)
+            memset(reinterpret_cast<uint8_t *>(outBuf) + got, 0, len - got);
+        return;
+    }
+
     uint8_t *dst = reinterpret_cast<uint8_t *>(outBuf);
     while (len > 0)
     {
@@ -392,7 +410,6 @@ static const devoptab_t nitroDevoptab =
 
 extern "C" bool nitroFSInit(char **basepath)
 {
-    (void)basepath;
     sysSetCardOwner(BUS_OWNER_ARM9);
 
     uint32_t fntOff = __NDSHeader->filenameOffset;
@@ -402,6 +419,27 @@ extern "C" bool nitroFSInit(char **basepath)
 
     if (fntOff == 0 || fntSz == 0 || fatOff == 0 || fatSz == 0)
         return false;
+
+    if (romFile)
+    {
+        fclose(romFile);
+        romFile = nullptr;
+        romFilePos = 0xFFFFFFFFu;
+    }
+
+    // On flashcarts (e.g. Wood R4 / DLDI), open the .nds file itself from SD via argv[0]
+    if (basepath && basepath[0] && basepath[0][0] != '\0')
+    {
+        if (fatInitDefault())
+        {
+            FILE *f = fopen(basepath[0], "rb");
+            if (f)
+            {
+                romFile = f;
+                romFilePos = 0;
+            }
+        }
+    }
 
     delete[] fntData;
     delete[] fatData;
