@@ -40,15 +40,29 @@
 #include "slider_rh_hole.h"
 #include "arrow.h"
 #include "hold.h"
-#include "cool.h"
-#include "fine.h"
-#include "safe.h"
-#include "sad.h"
-#include "miss.h"
-#include "combo_nums.h"
+#include "hud_cool.h"
+#include "hud_fine.h"
+#include "hud_safe.h"
+#include "hud_sad.h"
+#include "hud_miss.h"
+#include "digits.h"
 
 #include "life_empty.h"
 #include "life_full.h"
+#include "hud_top0.h"
+#include "hud_top1.h"
+#include "hud_top2.h"
+#include "hud_top3.h"
+#include "hud_bot0.h"
+#include "hud_bot1.h"
+#include "hud_bot2.h"
+#include "hud_bot3.h"
+#include "hud_orb0.h"
+#include "hud_orb1.h"
+#include "hud_orb2.h"
+#include "hud_orb3.h"
+#include "hud_orb4.h"
+#include "hud_orb5.h"
 
 #include "game.h"
 #include "audio.h"
@@ -75,7 +89,7 @@ static std::deque<Note> notes;
 static uint16_t *numGfx[10];
 static uint16_t *mainGfx[23];
 static uint16_t *multiGfx[9];
-static uint16_t *subGfx[2];
+static uint16_t *subGfx[16];
 
 static size_t chartSize = 0;
 static uint32_t *chart = nullptr;
@@ -85,6 +99,9 @@ static uint32_t counter = 1;
 static uint32_t timer = 0;
 static uint32_t flyTime = 100000;
 static bool finished = false;
+// Chart clock locked to audio after MUSIC_PLAY (avoids VBlank vs sample drift)
+static bool audioTimerArmed = false;
+static uint32_t audioTimerOrigin = 0;
 
 static uint8_t current = 0;
 static uint8_t mask = 0;
@@ -161,10 +178,10 @@ static uint16_t *initObjBitmapMulti(OamState *oam, const unsigned int *bitmap, s
 
 void gameInit()
 {
-    // Allocate bitmap data for the combo numbers
-    size_t len = combo_numsBitmapLen / 10;
+    // Allocate bitmap data for classic combo/mash digits (16x16 strip)
+    size_t len = digitsBitmapLen / 10;
     for (int i = 0; i < 10; i++)
-        numGfx[i] = initObjBitmap(&oamMain, &combo_numsBitmap[i * len / sizeof(int)], len, SpriteSize_8x8);
+        numGfx[i] = initObjBitmap(&oamMain, &digitsBitmap[i * len / sizeof(int)], len, SpriteSize_16x16);
 
     // Allocate bitmap data for the main screen objects
     mainGfx[0]  = initObjBitmap(&oamMain, triangle_holeBitmap,  triangle_holeBitmapLen,  SpriteSize_32x32);
@@ -185,11 +202,11 @@ void gameInit()
     mainGfx[15] = initObjBitmap(&oamMain, slider_rhBitmap,      slider_rhBitmapLen,      SpriteSize_32x32);
     mainGfx[16] = initObjBitmap(&oamMain, arrowBitmap,          arrowBitmapLen,          SpriteSize_32x32);
     mainGfx[17] = initObjBitmap(&oamMain, holdBitmap,           holdBitmapLen,           SpriteSize_32x16);
-    mainGfx[18] = initObjBitmap(&oamMain, coolBitmap,           coolBitmapLen,           SpriteSize_32x8);
-    mainGfx[19] = initObjBitmap(&oamMain, fineBitmap,           fineBitmapLen,           SpriteSize_32x8);
-    mainGfx[20] = initObjBitmap(&oamMain, safeBitmap,           safeBitmapLen,           SpriteSize_32x8);
-    mainGfx[21] = initObjBitmap(&oamMain, sadBitmap,            sadBitmapLen,            SpriteSize_32x8);
-    mainGfx[22] = initObjBitmap(&oamMain, missBitmap,           missBitmapLen,           SpriteSize_32x8);
+    mainGfx[18] = initObjBitmap(&oamMain, hud_coolBitmap,       hud_coolBitmapLen,       SpriteSize_64x32);
+    mainGfx[19] = initObjBitmap(&oamMain, hud_fineBitmap,       hud_fineBitmapLen,       SpriteSize_64x32);
+    mainGfx[20] = initObjBitmap(&oamMain, hud_safeBitmap,       hud_safeBitmapLen,       SpriteSize_64x32);
+    mainGfx[21] = initObjBitmap(&oamMain, hud_sadBitmap,        hud_sadBitmapLen,        SpriteSize_64x32);
+    mainGfx[22] = initObjBitmap(&oamMain, hud_missBitmap,       hud_missBitmapLen,       SpriteSize_64x32);
 
     // Allocate bitmap data for the multi variants of hole objects
     multiGfx[0] = initObjBitmapMulti(&oamMain, triangle_holeBitmap,  triangle_holeBitmapLen,  SpriteSize_32x32);
@@ -202,9 +219,24 @@ void gameInit()
     multiGfx[7] = initObjBitmapMulti(&oamMain, slider_rh_holeBitmap, slider_rh_holeBitmapLen, SpriteSize_32x32);
     multiGfx[8] = initObjBitmapMulti(&oamMain, holdBitmap,           holdBitmapLen,           SpriteSize_32x16);
 
-    // Allocate bitmap data for the sub screen objects
+    // Allocate bitmap data for the sub screen objects (life + gray HUD chrome + blue orb)
     subGfx[0]  = initObjBitmap(&oamSub, life_emptyBitmap, life_emptyBitmapLen, SpriteSize_32x8);
     subGfx[1]  = initObjBitmap(&oamSub, life_fullBitmap,  life_fullBitmapLen,  SpriteSize_32x8);
+    subGfx[2]  = initObjBitmap(&oamSub, hud_top0Bitmap,   hud_top0BitmapLen,   SpriteSize_64x32);
+    subGfx[3]  = initObjBitmap(&oamSub, hud_top1Bitmap,   hud_top1BitmapLen,   SpriteSize_64x32);
+    subGfx[4]  = initObjBitmap(&oamSub, hud_top2Bitmap,   hud_top2BitmapLen,   SpriteSize_64x32);
+    subGfx[5]  = initObjBitmap(&oamSub, hud_top3Bitmap,   hud_top3BitmapLen,   SpriteSize_64x32);
+    // Bottom chrome is a 64px-tall letterbox band (orb ring + thin rails)
+    subGfx[6]  = initObjBitmap(&oamSub, hud_bot0Bitmap,   hud_bot0BitmapLen,   SpriteSize_64x64);
+    subGfx[7]  = initObjBitmap(&oamSub, hud_bot1Bitmap,   hud_bot1BitmapLen,   SpriteSize_64x64);
+    subGfx[8]  = initObjBitmap(&oamSub, hud_bot2Bitmap,   hud_bot2BitmapLen,   SpriteSize_64x64);
+    subGfx[9]  = initObjBitmap(&oamSub, hud_bot3Bitmap,   hud_bot3BitmapLen,   SpriteSize_64x64);
+    subGfx[10] = initObjBitmap(&oamSub, hud_orb0Bitmap,   hud_orb0BitmapLen,   SpriteSize_32x32);
+    subGfx[11] = initObjBitmap(&oamSub, hud_orb1Bitmap,   hud_orb1BitmapLen,   SpriteSize_32x32);
+    subGfx[12] = initObjBitmap(&oamSub, hud_orb2Bitmap,   hud_orb2BitmapLen,   SpriteSize_32x32);
+    subGfx[13] = initObjBitmap(&oamSub, hud_orb3Bitmap,   hud_orb3BitmapLen,   SpriteSize_32x32);
+    subGfx[14] = initObjBitmap(&oamSub, hud_orb4Bitmap,   hud_orb4BitmapLen,   SpriteSize_32x32);
+    subGfx[15] = initObjBitmap(&oamSub, hud_orb5Bitmap,   hud_orb5BitmapLen,   SpriteSize_32x32);
 }
 
 static void clearLyrics()
@@ -424,9 +456,11 @@ static void updateChart()
 
             case 0x19: // Music play
             {
-                // Start playing the song and background video
-                playSong(songName);
+                // Start playing the song and background video (no loop: A/V clock must not wrap)
+                playSong(songName, false);
                 playVideo(songName);
+                audioTimerOrigin = timer;
+                audioTimerArmed = true;
                 break;
             }
 
@@ -452,17 +486,31 @@ static void updateChart()
 
 void gameLoop()
 {
-    // Open the song list on start
+    // Title splash, then song list
+    titleMenu();
     songList();
 
     int32_t statX = 0, statY = 0;
     int32_t statCurX = 0, statCurY = 0;
     uint8_t statType = 0;
 
+    uint32_t prevTimer = 0;
+
     while (true)
     {
-        // Update the song, video, and chart
+        // Update the song, then lock chart time to audible audio before notes spawn
         updateSong();
+        if (audioTimerArmed && songPlaying() && songSampleRate() > 0)
+        {
+            // 100000 chart units == 1 second of audio
+            timer = audioTimerOrigin + static_cast<uint32_t>(
+                (static_cast<uint64_t>(songSamplesPlayed()) * 100000ull) / songSampleRate());
+        }
+        if (timer < prevTimer)
+            prevTimer = timer;
+        uint32_t timerDelta = (timer > prevTimer) ? (timer - prevTimer) : 0;
+        prevTimer = timer;
+
         updateVideo();
         updateSong();
         updateChart();
@@ -476,6 +524,16 @@ void gameLoop()
         uint16_t held = keysHeld();
         uint16_t down = keysDown();
         uint16_t up   = keysUp();
+
+        // Hit SFX on any note-key press (face + L/R), hit or miss — immediate
+        for (int i = 0; i < 6; i++)
+        {
+            if (down & keys[i])
+            {
+                playHitSfx();
+                break;
+            }
+        }
 
         if (!notes.empty() && notes[0].time - FRAME_TIME * 12 < timer)
         {
@@ -758,36 +816,48 @@ void gameLoop()
         {
             int32_t x = 32;
 
-            // Draw the combo counter if a combo is ongoing
+            // Draw the combo/mash counter if a combo is ongoing (16x16 combo_nums)
+            const int digitAdv = 11;
+            int digitGap = 0;
             if (combo > 1)
             {
+                digitGap = 6; // space between judgment right edge and first digit
                 // Adjust status offset to keep centered with combo numbers
                 x <<= 1;
                 for (uint32_t c = combo; c > 0; c /= 10)
-                    x += 7; // 3.5 (half of number width)
+                    x += digitAdv;
+                x += digitGap;
                 x >>= 1;
 
                 // Draw a number for each decimal place in the combo counter
+                // Vertically center 16px digits within the 32px judgment band
                 for (uint32_t c = combo; c > 0; c /= 10)
                 {
-                    oamSet(&oamMain, sprite++, statCurX + (x -= 7), statCurY, 0, 1, SpriteSize_8x8,
+                    oamSet(&oamMain, sprite++, statCurX + (x -= digitAdv), statCurY - 4, 0, 1, SpriteSize_16x16,
                         SpriteColorFormat_Bmp, numGfx[c % 10], -1, false, false, false, false, false);
                 }
             }
 
-            // Draw the accuracy indicator to the left of the combo counter
-            oamSet(&oamMain, sprite++, statCurX + x - 32, statCurY, 0, 1, SpriteSize_32x8,
+            // Draw the accuracy indicator to the left of the combo counter (DIVA 64x32)
+            oamSet(&oamMain, sprite++, statCurX + x - digitGap - 64, statCurY - 12, 0, 1, SpriteSize_64x32,
                 SpriteColorFormat_Bmp, mainGfx[18 + statType], -1, false, false, false, false, false);
 
             statTimer--;
         }
 
-        // Update all queued notes
+        // Update all queued notes (flight locked to chart/audio timer, not raw VBlank)
+        int32_t stepNum = static_cast<int32_t>(timerDelta);
+        if (stepNum <= 0)
+            stepNum = FRAME_TIME;
         for (size_t i = 0; i < notes.size(); i++)
         {
+            int32_t stepX = static_cast<int32_t>((static_cast<int64_t>(notes[i].incX) * stepNum) / FRAME_TIME);
+            int32_t stepY = static_cast<int32_t>((static_cast<int64_t>(notes[i].incY) * stepNum) / FRAME_TIME);
+            notes[i].ofsX -= stepX;
+            notes[i].ofsY -= stepY;
             // Move the note closer to its hole
-            int x = notes[i].x + ((notes[i].ofsX -= notes[i].incX) >> 8);
-            int y = notes[i].y + ((notes[i].ofsY -= notes[i].incY) >> 8);
+            int x = notes[i].x + (notes[i].ofsX >> 8);
+            int y = notes[i].y + (notes[i].ofsY >> 8);
 
             // Draw the note if it's within screen bounds
             if (x > -32 && x < 256 && y > -32 && y < 192)
@@ -815,7 +885,9 @@ void gameLoop()
             else
             {
                 // Move the timing arrow further along its rotation
-                uint16_t angle = (notes[i].ofsArrow -= notes[i].incArrow);
+                uint16_t stepArrow = static_cast<uint16_t>((static_cast<uint32_t>(notes[i].incArrow) * static_cast<uint32_t>(stepNum)) / FRAME_TIME);
+                notes[i].ofsArrow -= stepArrow;
+                uint16_t angle = notes[i].ofsArrow;
 
                 // Draw the timing arrow if rotscale objects are still available
                 if (rotscale < 32)
@@ -839,27 +911,47 @@ void gameLoop()
             }
         }
 
-        // Draw the empty life gauge, split into 2 rotscaled sprites
+        // Gray DIVA chrome letterbox: thin top rails near y=0, orb+bottom rails at y=128
+        const int topY = 0;
+        const int botY = 128; // 192 - 64
+        for (int i = 0; i < 4; i++)
+        {
+            oamSet(&oamSub, 4 + i, i * 64, topY, 3, 1, SpriteSize_64x32,
+                SpriteColorFormat_Bmp, subGfx[2 + i], -1, false, false, false, false, false);
+            oamSet(&oamSub, 8 + i, i * 64, botY, 3, 1, SpriteSize_64x64,
+                SpriteColorFormat_Bmp, subGfx[6 + i], -1, false, false, false, false, false);
+        }
+
+        // Energy orb seated in bottom-left ring (ref center ~28,166); life in top rail channel
+        const int orbX = 12;
+        const int orbY = 150;
+        const int lifeHudX = 48;
+        const int lifeY = 10;
+        int orbFrame = (life * 5) / 255;
+        if (orbFrame > 5) orbFrame = 5;
+        oamSet(&oamSub, 12, orbX, orbY, 2, 1, SpriteSize_32x32,
+            SpriteColorFormat_Bmp, subGfx[10 + orbFrame], -1, false, false, false, false, false);
+
         oamRotateScale(&oamSub, 0, 0, 1 << 7, 1 << 8);
-        oamSet(&oamSub, 0, 4 * 8, -4, 1, 1, SpriteSize_32x8,
+        oamSet(&oamSub, 0, lifeHudX, lifeY, 1, 1, SpriteSize_32x8,
             SpriteColorFormat_Bmp, subGfx[0], 0, true, false, false, false, false);
-        oamSet(&oamSub, 1, 4 * 8 + 64, -4, 1, 1, SpriteSize_32x8,
+        oamSet(&oamSub, 1, lifeHudX + 64, lifeY, 1, 1, SpriteSize_32x8,
             SpriteColorFormat_Bmp, subGfx[0], 0, true, false, false, false, false);
 
         if (life > 127)
         {
             // Draw one full life gauge sprite, and scale a second one based on upper life
             oamRotateScale(&oamSub, 1, 0, (1 << 14) / (life - 127), 1 << 8);
-            oamSet(&oamSub, 2, 4 * 8, -4, 0, 1, SpriteSize_32x8,
+            oamSet(&oamSub, 2, lifeHudX, lifeY, 0, 1, SpriteSize_32x8,
                 SpriteColorFormat_Bmp, subGfx[1], 0, true, false, false, false, false);
-            oamSet(&oamSub, 3, 4 * 8 + 32 + (life - 127) / 4, -4, 0, 1, SpriteSize_32x8,
+            oamSet(&oamSub, 3, lifeHudX + 32 + (life - 127) / 4, lifeY, 0, 1, SpriteSize_32x8,
                 SpriteColorFormat_Bmp, subGfx[1], 1, true, false, false, false, false);
         }
         else if (life > 0)
         {
             // Draw one life gauge sprite, scaled based on lower life
             oamRotateScale(&oamSub, 1, 0, (1 << 14) / (life + 1), 1 << 8);
-            oamSet(&oamSub, 2, 4 * 8 - 32 + (life + 1) / 4, -4, 0, 1, SpriteSize_32x8,
+            oamSet(&oamSub, 2, lifeHudX - 32 + (life + 1) / 4, lifeY, 0, 1, SpriteSize_32x8,
                 SpriteColorFormat_Bmp, subGfx[1], 1, true, false, false, false, false);
         }
 
@@ -871,16 +963,17 @@ void gameLoop()
         uint32_t holdBonus = std::min(scoreRef / 20, (results.scoreHold * 4) / holdDivide);
         results.clear = (100.0f * (results.scoreBase + holdBonus)) / scoreRef;
 
-        // Draw the sub screen text-based UI elements
-        printf("\x1b[0;0HLIFE");
-        printf("\x1b[0;25H%07lu", results.scoreBase + results.scoreHold + results.scoreSlide);
-        printf("\x1b[23;0H%.02f%%", results.clear);
+        // Sub text: drop LIFE label (overlapped orb); score top-right; clear% bottom-right
+        printf("\x1b[1;1H    ");
+        printf("\x1b[1;24H%07lu", results.scoreBase + results.scoreHold + results.scoreSlide);
+        printf("\x1b[22;23H%6.02f%%", results.clear);
 
         // Move to the next frame
         oamUpdate(&oamMain);
         oamUpdate(&oamSub);
         swiWaitForVBlank();
-        timer += FRAME_TIME;
+        if (!(audioTimerArmed && songPlaying() && songSampleRate() > 0))
+            timer += FRAME_TIME;
 
         // Check the stop conditions
         if (down & KEY_START)
@@ -891,6 +984,9 @@ void gameLoop()
         else if (life == 0 || (finished && notes.empty()))
         {
             clearLyrics();
+            // Hide notes/judgments/combo on main before results transition
+            oamClear(&oamMain, 0, 0);
+            oamUpdate(&oamMain);
             resultsScreen(&results, life == 0);
         }
     }
@@ -905,6 +1001,8 @@ void gameReset()
     timer = 0;
     flyTime = 100000;
     finished = false;
+    audioTimerArmed = false;
+    audioTimerOrigin = 0;
     current = 0;
     mask = 0;
     mask2 = 0;

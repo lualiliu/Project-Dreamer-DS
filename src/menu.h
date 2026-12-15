@@ -24,6 +24,7 @@ struct Results;
 
 extern void menuInit();
 
+extern void titleMenu();
 extern void songList();
 extern void retryMenu(bool pause = false);
 extern void resultsScreen(Results *results, bool fail);

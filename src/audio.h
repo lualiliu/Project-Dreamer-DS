@@ -20,15 +20,25 @@
 #ifndef AUDIO_H
 #define AUDIO_H
 
+#include <cstdint>
 #include <string>
+
+// Stream + ADPCM asset rate (must match tools/rebuild_assets.py PCM_RATE)
+static const uint32_t AUDIO_SAMPLE_RATE = 22050;
 
 extern void audioInit();
 extern void setLagConfig(int ms);
 
-extern void playSong(std::string &name);
+extern void playSong(std::string &name, bool loop = true);
 extern void resumeSong();
 extern void updateSong();
 extern void stopSong();
+extern void playHitSfx();
+
+// Playback clock for A/V lock (samples since mmStreamOpen; 0 if idle)
+extern bool songPlaying();
+extern uint32_t songSampleRate();
+extern uint32_t songSamplesPlayed();
 
 extern bool convertSong(std::string &src, std::string &dst);
 

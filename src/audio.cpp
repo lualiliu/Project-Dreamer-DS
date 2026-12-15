@@ -26,6 +26,7 @@
 #include "vorbis/codec.h"
 
 #include "audio.h"
+#include "soundbank.h"
 
 struct AdpcmHeader
 {
@@ -60,12 +61,42 @@ static FILE *song = nullptr;
 static int lagConfig = 0;
 static int songWait = 0;
 static int songOffset = 0;
+static uint32_t songRate = AUDIO_SAMPLE_RATE;
+static bool songActive = false; // true while maxmod stream is open
+static bool songLoop = true;    // menu BGM loops; gameplay should not
+static uint32_t samplesBase = 0; // audible samples played before last pause/resume
+static uint32_t samplesFilled = 0; // stereo frames requested by the stream callback
 
 static bool isAdpcm = false;
+static long songDataStart = 0; // file offset after optional ADPCM header
 static int32_t adpcmPred[2] = {};
 static int32_t adpcmIndex[2] = {};
 static uint8_t adpcmInBuf[1024];
 static char audioFileBuf[16384] __attribute__((aligned(4)));
+
+static void applyStreamRate(uint32_t rate)
+{
+    if (rate < 1024 || rate > 32768)
+        rate = AUDIO_SAMPLE_RATE;
+    songRate = rate;
+    stream.sampling_rate = rate;
+}
+
+static void rewindSongData()
+{
+    fseek(song, songDataStart, SEEK_SET);
+    if (isAdpcm)
+    {
+        adpcmPred[0] = adpcmPred[1] = 0;
+        adpcmIndex[0] = adpcmIndex[1] = 0;
+    }
+}
+
+// Hit SFX: one-shot via mmEffectEx + soundbank sample (FIFO_MAXMOD).
+// Immediate HW-channel playback — not mixed into the large stream buffer.
+// Do NOT use soundPlaySample: it busy-waits on FIFO_SOUND and hangs melonDS.
+static mm_sfxhand hitHandle = 0;
+static bool hitSfxReady = false;
 
 static inline int16_t decodeImaNibble(uint8_t nibble, int ch)
 {
@@ -93,9 +124,26 @@ static void readSamples(int16_t *out, size_t stereoFrames)
 {
     if (!isAdpcm)
     {
-        size_t got = fread(out, sizeof(int16_t), stereoFrames * 2, song);
-        if (got < stereoFrames * 2)
-            memset(out + got, 0, (stereoFrames * 2 - got) * sizeof(int16_t));
+        size_t remain = stereoFrames * 2;
+        while (remain > 0)
+        {
+            size_t got = fread(out, sizeof(int16_t), remain, song);
+            out += got;
+            remain -= got;
+            if (remain == 0)
+                break;
+            if (got == 0)
+            {
+                if (!songLoop)
+                {
+                    memset(out, 0, remain * sizeof(int16_t));
+                    break;
+                }
+                // EOF: loop from start so title / short previews keep playing
+                rewindSongData();
+                continue;
+            }
+        }
         return;
     }
 
@@ -111,25 +159,39 @@ static void readSamples(int16_t *out, size_t stereoFrames)
             *out++ = decodeImaNibble(b & 0x0F, 0);
             *out++ = decodeImaNibble((b >> 4) & 0x0F, 1);
         }
+        remain -= got;
         if (got < chunk)
         {
-            memset(out, 0, (remain - got) * 2 * sizeof(int16_t));
-            break;
+            if (!songLoop)
+            {
+                memset(out, 0, remain * 2 * sizeof(int16_t));
+                break;
+            }
+            // EOF: rewind ADPCM state + data and keep filling the request
+            long before = ftell(song);
+            rewindSongData();
+            if (ftell(song) == before)
+            {
+                memset(out, 0, remain * 2 * sizeof(int16_t));
+                break;
+            }
         }
-        remain -= got;
     }
 }
 
 static mm_word audioCallback(mm_word length, mm_addr dest, mm_stream_formats format)
 {
+    (void)format;
     int16_t *out = reinterpret_cast<int16_t *>(dest);
+    samplesFilled += length;
 
     // Prepend the stream with empty data if delayed
     if (songWait > 0)
     {
         songWait -= length * 4;
         memset(dest, 0, length * 4);
-        if (songWait >= 0) return length;
+        if (songWait >= 0)
+            return length;
         size_t frames = static_cast<size_t>(-songWait / 4);
         readSamples(out + (length - frames) * 2, frames);
         return length;
@@ -142,29 +204,63 @@ static mm_word audioCallback(mm_word length, mm_addr dest, mm_stream_formats for
 
 void audioInit()
 {
-    // Prepare the audio stream (8192 samples = ~371ms buffer for glitch-free playback alongside PV video)
-    stream.sampling_rate = 44100 / 2;
-    stream.buffer_length = 8192;
+    // ~93ms stereo buffer: enough to absorb PV LZ4 spikes without the 371ms
+    // delay / 64KB alloc of an 8192-frame buffer (also keeps maxmod timer math tidy).
+    applyStreamRate(AUDIO_SAMPLE_RATE);
+    stream.buffer_length = 2048;
     stream.callback      = audioCallback;
     stream.format        = MM_STREAM_16BIT_STEREO;
     stream.timer         = MM_TIMER0;
     stream.manual        = true;
+
+    // Never call soundEnable()/soundPlaySample() alongside maxmod: soundPlaySample
+    // busy-waits on FIFO_SOUND forever if ARM7 does not ACK (observed on melonDS).
+    mmLoadEffect(SFX_HIT);
+    hitHandle = 0;
+    hitSfxReady = true;
+}
+
+void playHitSfx()
+{
+    if (!hitSfxReady)
+        return;
+
+    // One-shot on a free HW channel via maxmod (immediate; not stream-buffered)
+    mm_sound_effect sfx = {};
+    sfx.id = SFX_HIT;
+    sfx.rate = 1024;
+    sfx.handle = hitHandle; // recycle prior hit channel for clean retrigger
+    sfx.volume = 255;
+    sfx.panning = 128;
+    hitHandle = mmEffectEx(&sfx);
 }
 
 void setLagConfig(int ms)
 {
-    // Calculate a byte offset from a lag config in milliseconds
-    lagConfig = (44100 * 2 * ms / 1000) & ~0x3;
+    // Byte offset in stereo PCM16 terms at the active stream rate
+    // (ADPCM seek divides by 4 to convert bytes → stereo frames).
+    lagConfig = static_cast<int>((songRate * 4u * static_cast<uint32_t>(ms) / 1000u) & ~0x3u);
 }
 
-void playSong(std::string &name)
+void playSong(std::string &name, bool loop)
 {
-    // Reset the audio stream
-    if (song) fclose(song);
+    // Close any existing stream before reopening (restart / track change)
+    if (song)
+    {
+        mmStreamClose();
+        songActive = false;
+        fclose(song);
+        song = nullptr;
+    }
     songOffset = 0;
+    songDataStart = 0;
+    songLoop = loop;
+    samplesBase = 0;
+    samplesFilled = 0;
     isAdpcm = false;
     adpcmPred[0] = adpcmPred[1] = 0;
     adpcmIndex[0] = adpcmIndex[1] = 0;
+    applyStreamRate(AUDIO_SAMPLE_RATE);
 
     // Open and play a PCM or ADPCM file if it exists
     if ((song = fopen(name.c_str(), "rb")))
@@ -175,16 +271,21 @@ void playSong(std::string &name)
             memcmp(hdr.magic, "ADPC", 4) == 0)
         {
             isAdpcm = true;
+            songDataStart = sizeof(AdpcmHeader);
+            // Honor embedded rate so a mismatched encode cannot play at half/double speed
+            applyStreamRate(hdr.sampleRate ? hdr.sampleRate : AUDIO_SAMPLE_RATE);
             if ((songWait = lagConfig) < 0)
-                fseek(song, sizeof(AdpcmHeader) + (-lagConfig / 4), SEEK_SET);
+                fseek(song, songDataStart + (-lagConfig / 4), SEEK_SET);
         }
         else
         {
             fseek(song, 0, SEEK_SET);
+            songDataStart = 0;
             if ((songWait = lagConfig) < 0)
                 fseek(song, -lagConfig, SEEK_SET);
         }
         mmStreamOpen(&stream);
+        songActive = true;
     }
 }
 
@@ -194,14 +295,16 @@ void resumeSong()
     if (song)
     {
         fseek(song, songOffset, SEEK_SET);
+        samplesFilled = 0;
         mmStreamOpen(&stream);
+        songActive = true;
     }
 }
 
 void updateSong()
 {
     // Update the audio stream if it's loaded
-    if (song)
+    if (song && songActive)
         mmStreamUpdate();
 }
 
@@ -210,9 +313,39 @@ void stopSong()
     // Stop the audio stream if it's loaded
     if (song)
     {
-        mmStreamClose();
+        if (songActive)
+        {
+            // Snapshot audible time; reopen resets the fill counter
+            samplesBase = songSamplesPlayed();
+            mmStreamClose();
+            samplesFilled = 0;
+        }
+        songActive = false;
         songOffset = ftell(song);
     }
+}
+
+bool songPlaying()
+{
+    return song && songActive;
+}
+
+uint32_t songSampleRate()
+{
+    return songRate;
+}
+
+uint32_t songSamplesPlayed()
+{
+    if (!songPlaying())
+        return samplesBase;
+
+    // Callback fills the ring buffer ahead of audible output. Chart/judgment
+    // must follow what the player hears, not prefetched samples.
+    uint32_t filled = samplesFilled;
+    uint32_t latency = stream.buffer_length;
+    uint32_t audible = (filled > latency) ? (filled - latency) : 0;
+    return samplesBase + audible;
 }
 
 bool convertSong(std::string &src, std::string &dst)

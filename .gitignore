@@ -12,3 +12,6 @@
 /*.elf
 /*.arm7
 /*.arm9
+/work
+/tools
+/assets

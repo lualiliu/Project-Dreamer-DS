@@ -18,6 +18,7 @@
 */
 
 #include <algorithm>
+#include <cstdlib>
 #include <dirent.h>
 #include <vector>
 
@@ -28,6 +29,20 @@
 #include "safe.h"
 #include "sad.h"
 #include "miss.h"
+
+#include "res_clear0.h"
+#include "res_clear1.h"
+#include "res_notclear0.h"
+#include "res_notclear1.h"
+#include "res_perfect0.h"
+#include "res_perfect1.h"
+#include "res_great0.h"
+#include "res_great1.h"
+#include "res_standard0.h"
+#include "res_standard1.h"
+#include "res_missxtake0.h"
+#include "res_missxtake1.h"
+#include "res_header.h"
 
 #include "song_list.h"
 
@@ -49,6 +64,29 @@ static const std::string ends[] =
 };
 
 static uint16_t *menuGfx[10];
+static uint16_t *resultGfx[12];
+static int resultGfxCount = 0;
+
+static uint16_t *allocResultGfx(const unsigned int *bitmap, size_t bitmapLen, SpriteSize size)
+{
+    if (resultGfxCount >= 12)
+        return nullptr;
+    uint16_t *gfx = initObjBitmap(&oamSub, bitmap, bitmapLen, size);
+    if (gfx)
+        resultGfx[resultGfxCount++] = gfx;
+    return gfx;
+}
+
+static void freeResultGfx()
+{
+    for (int i = 0; i < resultGfxCount; i++)
+    {
+        if (resultGfx[i])
+            oamFreeGfx(&oamSub, resultGfx[i]);
+        resultGfx[i] = nullptr;
+    }
+    resultGfxCount = 0;
+}
 
 static std::vector<std::string> charts[5];
 static size_t difficulty = 1;
@@ -221,6 +259,61 @@ void menuInit()
 
 extern "C" void nitroPrintDebug();
 
+void titleMenu()
+{
+    oamClear(&oamMain, 0, 0);
+    oamClear(&oamSub, 0, 0);
+    oamUpdate(&oamMain);
+    oamUpdate(&oamSub);
+    consoleClear();
+
+    showTitleTop();
+    showTitleBottom(true);
+
+    // Bloom preview (pv_004) as title BGM
+    std::string bgm = "nitro:/pcm/pv_004.pcm";
+    playSong(bgm);
+
+    uint8_t blink = 0;
+    bool promptVisible = true;
+    uint16_t waitFrames = 0;
+
+    while (true)
+    {
+        scanKeys();
+        uint16_t down = keysDown();
+        if (down & KEY_START)
+            break;
+
+        // Blink PRESS START: mostly visible, brief white flash (~2 Hz)
+        if (++blink >= (promptVisible ? 40 : 20))
+        {
+            blink = 0;
+            promptVisible = !promptVisible;
+            showTitleBottom(promptVisible);
+        }
+
+        ++waitFrames;
+        updateSong();
+        swiWaitForVBlank();
+    }
+
+    // Mix wait time into RNG so each title exit picks differently
+    srand((unsigned)rand() ^ ((unsigned)waitFrames << 8) ^ (unsigned)blink ^ (unsigned)REG_VCOUNT);
+
+    stopSong();
+
+    // Title → song list: random dual-screen load art
+    showRandomLoadArt();
+    hideLoadArt();
+
+    // Recreate song-list BG3 after title/loadart used the full sub BG bank as 16bpp
+    bg = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 4, 0);
+    bgSetPriority(bg, 3);
+    bgHide(bg);
+    bgUpdate();
+}
+
 void songList()
 {
     // Clear any sprites that were set
@@ -360,6 +453,9 @@ void songList()
                 consoleClear();
                 bgHide(bg);
                 hideMenuBackground();
+
+                // Song select → gameplay: random dual-screen load art while loading
+                showRandomLoadArt();
                 break;
             }
         }
@@ -402,6 +498,7 @@ void songList()
     fclose(song);
 
     loadChart(dscName, pcmName, difficulty, retry);
+    hideLoadArt();
 }
 
 void retryMenu(bool pause)
@@ -507,14 +604,25 @@ void resultsScreen(Results *results, bool fail)
     stopSong();
     stopVideo();
 
-    // Clear the bottom screen
+    // Clear top-screen gameplay leftovers (notes, judgments, combo digits, PV OAM)
+    oamClear(&oamMain, 0, 0);
+    oamUpdate(&oamMain);
+
+    // Clear the bottom screen and free any prior result sprites
+    freeResultGfx();
     oamClear(&oamSub, 0, 0);
     oamUpdate(&oamSub);
     consoleClear();
 
-    // Show the song name at the top
     SongData &data = songData[std::stoi(charts[difficulty][selection])];
-    printf("\x1b[36m\x1b[0;0H%.32s\x1b[39m", data.name);
+    // Song title under the RESULTS header (console, centered)
+    {
+        size_t nameLen = strlen(data.name);
+        if (nameLen > 32) nameLen = 32;
+        int col = (int)((32 - nameLen) / 2);
+        if (col < 1) col = 1;
+        printf("\x1b[36m\x1b[3;%dH%.*s\x1b[39m", col, (int)nameLen, data.name);
+    }
 
     static uint8_t percents[5][3] =
     {
@@ -525,62 +633,109 @@ void resultsScreen(Results *results, bool fail)
         { 70, 85, 95 }  // Extra Extreme
     };
 
-    // Assign a performance rank based on the results, and show it
+    // Assign a performance rank (0 fail .. 4 perfect)
+    bool cleared;
     uint8_t rank;
-    if (results->comboMax == results->total)
+    if (results->comboMax == results->total && results->total > 0)
     {
         rank = 4;
-        printf("\x1b[6;13HCLEAR!");
-        printf("\x1b[7;6HPERFECT   %9.02f%%", results->clear);
+        cleared = true;
     }
     else if (fail || results->clear < percents[difficulty][0])
     {
         rank = 0;
-        printf("\x1b[6;10HNOT CLEAR...");
-        printf("\x1b[7;6HDROPxOUT  %9.02f%%", results->clear);
+        cleared = false;
     }
     else if (results->clear < percents[difficulty][1])
     {
         rank = 1;
-        printf("\x1b[6;13HCLEAR!");
-        printf("\x1b[7;6HSTANDARD  %9.02f%%", results->clear);
+        cleared = true;
     }
     else if (results->clear < percents[difficulty][2])
     {
         rank = 2;
-        printf("\x1b[6;13HCLEAR!");
-        printf("\x1b[7;6HGREAT     %9.02f%%", results->clear);
+        cleared = true;
     }
     else
     {
         rank = 3;
-        printf("\x1b[6;13HCLEAR!");
-        printf("\x1b[7;6HEXCELLENT %9.02f%%", results->clear);
+        cleared = true;
     }
 
-    // Use sprites for each of the different note accuracies
-    oamSet(&oamSub, 0, 6 * 8 - 2,  9 * 8, 0, 1, SpriteSize_32x8, SpriteColorFormat_Bmp, menuGfx[0], -1, false, false, false, false, false);
-    oamSet(&oamSub, 1, 6 * 8 - 3, 10 * 8, 0, 1, SpriteSize_32x8, SpriteColorFormat_Bmp, menuGfx[1], -1, false, false, false, false, false);
-    oamSet(&oamSub, 2, 6 * 8 - 2, 11 * 8, 0, 1, SpriteSize_32x8, SpriteColorFormat_Bmp, menuGfx[2], -1, false, false, false, false, false);
-    oamSet(&oamSub, 3, 6 * 8 - 6, 12 * 8, 0, 1, SpriteSize_32x8, SpriteColorFormat_Bmp, menuGfx[3], -1, false, false, false, false, false);
-    oamSet(&oamSub, 4, 6 * 8 - 3, 13 * 8, 0, 1, SpriteSize_32x8, SpriteColorFormat_Bmp, menuGfx[4], -1, false, false, false, false, false);
+    // Hierarchy: header → clear banner → grade → stats → score
+    uint16_t *hdr = allocResultGfx(res_headerBitmap, res_headerBitmapLen, SpriteSize_64x32);
+    uint16_t *ban0 = nullptr;
+    uint16_t *ban1 = nullptr;
+    if (cleared)
+    {
+        ban0 = allocResultGfx(res_clear0Bitmap, res_clear0BitmapLen, SpriteSize_64x32);
+        ban1 = allocResultGfx(res_clear1Bitmap, res_clear1BitmapLen, SpriteSize_64x32);
+    }
+    else
+    {
+        ban0 = allocResultGfx(res_notclear0Bitmap, res_notclear0BitmapLen, SpriteSize_64x32);
+        ban1 = allocResultGfx(res_notclear1Bitmap, res_notclear1BitmapLen, SpriteSize_64x32);
+    }
+
+    // Rank label sprites (EXCELLENT has no sheet match — console fallback)
+    uint16_t *rank0 = nullptr;
+    uint16_t *rank1 = nullptr;
+    switch (rank)
+    {
+        case 4:
+            rank0 = allocResultGfx(res_perfect0Bitmap, res_perfect0BitmapLen, SpriteSize_64x32);
+            rank1 = allocResultGfx(res_perfect1Bitmap, res_perfect1BitmapLen, SpriteSize_64x32);
+            break;
+        case 2:
+            rank0 = allocResultGfx(res_great0Bitmap, res_great0BitmapLen, SpriteSize_64x32);
+            rank1 = allocResultGfx(res_great1Bitmap, res_great1BitmapLen, SpriteSize_64x32);
+            break;
+        case 1:
+            rank0 = allocResultGfx(res_standard0Bitmap, res_standard0BitmapLen, SpriteSize_64x32);
+            rank1 = allocResultGfx(res_standard1Bitmap, res_standard1BitmapLen, SpriteSize_64x32);
+            break;
+        case 0:
+            rank0 = allocResultGfx(res_missxtake0Bitmap, res_missxtake0BitmapLen, SpriteSize_64x32);
+            rank1 = allocResultGfx(res_missxtake1Bitmap, res_missxtake1BitmapLen, SpriteSize_64x32);
+            break;
+        default: // EXCELLENT
+            printf("\x1b[33m\x1b[8;11HEXCELLENT\x1b[39m");
+            break;
+    }
+    printf("\x1b[8;24H\x1b[36m%5.1f%%\x1b[39m", results->clear);
+
+    // Layout: header → song name → CLEAR → grade → stats → SCORE (no bottom bar art)
+    int sid = 0;
+    if (hdr)
+        oamSet(&oamSub, sid++, 96, -2, 0, 1, SpriteSize_64x32, SpriteColorFormat_Bmp, hdr, -1, false, false, false, false, false);
+    if (ban0)
+        oamSet(&oamSub, sid++, 64, 36, 0, 1, SpriteSize_64x32, SpriteColorFormat_Bmp, ban0, -1, false, false, false, false, false);
+    if (ban1)
+        oamSet(&oamSub, sid++, 128, 36, 0, 1, SpriteSize_64x32, SpriteColorFormat_Bmp, ban1, -1, false, false, false, false, false);
+    if (rank0)
+        oamSet(&oamSub, sid++, 48, 64, 0, 1, SpriteSize_64x32, SpriteColorFormat_Bmp, rank0, -1, false, false, false, false, false);
+    if (rank1)
+        oamSet(&oamSub, sid++, 112, 64, 0, 1, SpriteSize_64x32, SpriteColorFormat_Bmp, rank1, -1, false, false, false, false, false);
+
+    // Judgment labels (cool / fine / safe / sad / miss)
+    const int labelX = 56;
+    const int countRow0 = 12;
+    for (int i = 0; i < 5; i++)
+        oamSet(&oamSub, sid++, labelX, (countRow0 + i) * 8, 0, 1, SpriteSize_32x8, SpriteColorFormat_Bmp,
+               menuGfx[i], -1, false, false, false, false, false);
     oamUpdate(&oamSub);
 
-    // Show statistics from the results
-    printf("\x1b[9;6H%12lu/%6.02f%%",  results->cools,  100.0f * results->cools  / results->total);
-    printf("\x1b[10;6H%12lu/%6.02f%%", results->fines,  100.0f * results->fines  / results->total);
-    printf("\x1b[11;6H%12lu/%6.02f%%", results->safes,  100.0f * results->safes  / results->total);
-    printf("\x1b[12;6H%12lu/%6.02f%%", results->sads,   100.0f * results->sads   / results->total);
-    printf("\x1b[13;6H%12lu/%6.02f%%", results->misses, 100.0f * results->misses / results->total);
-    printf("\x1b[14;6HCOMBO %13lu", results->comboMax);
-    printf("\x1b[15;6HHOLD  %13lu", results->scoreHold);
-    printf("\x1b[16;6HSLIDE %13lu", results->scoreSlide);
+    printf("\x1b[%d;13H%6lu", countRow0 + 0, results->cools);
+    printf("\x1b[%d;13H%6lu", countRow0 + 1, results->fines);
+    printf("\x1b[%d;13H%6lu", countRow0 + 2, results->safes);
+    printf("\x1b[%d;13H%6lu", countRow0 + 3, results->sads);
+    printf("\x1b[%d;13H%6lu", countRow0 + 4, results->misses);
+    printf("\x1b[18;8HCOMBO %10lu", results->comboMax);
 
-    // Show the total score at the bottom
     uint32_t score = results->scoreBase + results->scoreHold + results->scoreSlide;
-    printf("\x1b[18;6HSCORE %13lu", score);
+    printf("\x1b[20;8H\x1b[36mSCORE %10lu\x1b[39m", score);
+    printf("\x1b[22;9H\x1b[37mA: CONTINUE\x1b[39m");
 
-    // Update the saved scores if any records were broken
     bool update = false;
     if (score > data.scores[difficulty])
         update = true, data.scores[difficulty] = score;
@@ -593,8 +748,6 @@ void resultsScreen(Results *results, bool fail)
 
     uint16_t down = 0;
     keysDown();
-
-    // Wait for the A button to be pressed
     while (!(down & KEY_A))
     {
         scanKeys();
@@ -602,9 +755,9 @@ void resultsScreen(Results *results, bool fail)
         swiWaitForVBlank();
     }
 
-    // When A is pressed, clear the screen and show the retry menu
     oamClear(&oamSub, 0, 0);
     oamUpdate(&oamSub);
+    freeResultGfx();
     consoleClear();
     retryMenu();
 }

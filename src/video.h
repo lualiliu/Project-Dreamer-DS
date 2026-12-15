@@ -26,6 +26,13 @@ extern void videoInit();
 extern void showMenuBackground();
 extern void hideMenuBackground();
 
+extern void showTitleTop();
+extern void showTitleBottom(bool visible);
+extern void hideTitleScreen();
+
+extern void showRandomLoadArt();
+extern void hideLoadArt();
+
 extern void playVideo(const std::string &pcmName);
 extern void pauseVideo();
 extern void resumeVideo();

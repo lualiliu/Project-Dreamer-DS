@@ -21,17 +21,24 @@
 #include <filesystem.h>
 #include <maxmod9.h>
 #include <nds.h>
+#include <cstdlib>
 #include <sys/stat.h>
 
 #include "audio.h"
 #include "database.h"
 #include "game.h"
 #include "menu.h"
+#include "soundbank.h"
+#include "soundbank_bin.h"
 #include "video.h"
 
 int main(int argc, char **argv)
 {
     defaultExceptionHandler();
+    // Entropy from VCount after a couple frames (varies slightly per boot)
+    swiWaitForVBlank();
+    swiWaitForVBlank();
+    srand((unsigned)REG_VCOUNT ^ 0xC0FFEEu);
 
     // Setup graphics on the main screen
     videoSetMode(MODE_3_2D);
@@ -55,10 +62,14 @@ int main(int argc, char **argv)
             swiWaitForVBlank();
     }
 
-    // Initialize maxmod without a soundbank
+    // Initialize maxmod with hit-SFX soundbank (mmEffect path; not soundPlaySample)
     mm_ds_system sys = {};
+    sys.mod_count = MSL_NSONGS;
+    sys.samp_count = MSL_NSAMPS;
+    sys.mem_bank = static_cast<mm_word *>(malloc(MSL_BANKSIZE * sizeof(mm_word)));
     sys.fifo_channel = FIFO_MAXMOD;
     mmInit(&sys);
+    mmSoundBankInMemory((mm_addr)soundbank_bin);
 
     // Initialize the game
     audioInit();
