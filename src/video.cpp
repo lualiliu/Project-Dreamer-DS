@@ -279,6 +279,16 @@ void showTitleTop()
         bgShow(videoBg);
 }
 
+void showResultsTop()
+{
+    stopVideo();
+    if (videoBg < 0 || !videoVram)
+        return;
+
+    if (loadBmp16ToBg(videoBg, "nitro:/results_top.bin"))
+        bgShow(videoBg);
+}
+
 // libnds bg ids: main 0..3, sub 4..7. bgHide(0) disables MAIN BG0 — not the sub console.
 static void hideSubOverlayLayers()
 {
@@ -569,6 +579,11 @@ void updateVideo()
         fclose(videoFile);
         videoFile = nullptr;
     }
+}
+
+bool videoPlaying()
+{
+    return videoFile != nullptr;
 }
 
 void stopVideo()

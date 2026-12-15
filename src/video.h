@@ -29,6 +29,7 @@ extern void hideMenuBackground();
 extern void showTitleTop();
 extern void showTitleBottom(bool visible);
 extern void hideTitleScreen();
+extern void showResultsTop();
 
 extern void showRandomLoadArt();
 extern void hideLoadArt();
@@ -38,5 +39,6 @@ extern void pauseVideo();
 extern void resumeVideo();
 extern void updateVideo();
 extern void stopVideo();
+extern bool videoPlaying();
 
 #endif // VIDEO_H

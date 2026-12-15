@@ -66,6 +66,7 @@ static bool songActive = false; // true while maxmod stream is open
 static bool songLoop = true;    // menu BGM loops; gameplay should not
 static uint32_t samplesBase = 0; // audible samples played before last pause/resume
 static uint32_t samplesFilled = 0; // stereo frames requested by the stream callback
+static uint32_t songLength = 0; // total stereo frames (ADPCM header); 0 if unknown
 
 static bool isAdpcm = false;
 static long songDataStart = 0; // file offset after optional ADPCM header
@@ -257,6 +258,7 @@ void playSong(std::string &name, bool loop)
     songLoop = loop;
     samplesBase = 0;
     samplesFilled = 0;
+    songLength = 0;
     isAdpcm = false;
     adpcmPred[0] = adpcmPred[1] = 0;
     adpcmIndex[0] = adpcmIndex[1] = 0;
@@ -272,6 +274,7 @@ void playSong(std::string &name, bool loop)
         {
             isAdpcm = true;
             songDataStart = sizeof(AdpcmHeader);
+            songLength = hdr.numSamples;
             // Honor embedded rate so a mismatched encode cannot play at half/double speed
             applyStreamRate(hdr.sampleRate ? hdr.sampleRate : AUDIO_SAMPLE_RATE);
             if ((songWait = lagConfig) < 0)
@@ -281,6 +284,13 @@ void playSong(std::string &name, bool loop)
         {
             fseek(song, 0, SEEK_SET);
             songDataStart = 0;
+            // Raw stereo PCM16: estimate length from file size
+            long here = ftell(song);
+            fseek(song, 0, SEEK_END);
+            long end = ftell(song);
+            fseek(song, 0, SEEK_SET);
+            if (end > here)
+                songLength = static_cast<uint32_t>((end - here) / 4);
             if ((songWait = lagConfig) < 0)
                 fseek(song, -lagConfig, SEEK_SET);
         }
@@ -328,6 +338,18 @@ void stopSong()
 bool songPlaying()
 {
     return song && songActive;
+}
+
+uint32_t songLengthSamples()
+{
+    return songLength;
+}
+
+bool songReachedEnd()
+{
+    if (songLength == 0)
+        return !songPlaying();
+    return songSamplesPlayed() >= songLength;
 }
 
 uint32_t songSampleRate()

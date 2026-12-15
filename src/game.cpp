@@ -981,13 +981,20 @@ void gameLoop()
             clearLyrics();
             retryMenu(true);
         }
-        else if (life == 0 || (finished && notes.empty()))
+        else if (life == 0)
         {
             clearLyrics();
-            // Hide notes/judgments/combo on main before results transition
             oamClear(&oamMain, 0, 0);
             oamUpdate(&oamMain);
-            resultsScreen(&results, life == 0);
+            resultsScreen(&results, true);
+        }
+        else if (finished && notes.empty() && songReachedEnd() && !videoPlaying())
+        {
+            // Chart may end well before PV/audio; wait for both media to finish
+            clearLyrics();
+            oamClear(&oamMain, 0, 0);
+            oamUpdate(&oamMain);
+            resultsScreen(&results, false);
         }
     }
 }

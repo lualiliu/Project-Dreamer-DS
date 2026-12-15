@@ -37,8 +37,10 @@ extern void playHitSfx();
 
 // Playback clock for A/V lock (samples since mmStreamOpen; 0 if idle)
 extern bool songPlaying();
+extern bool songReachedEnd();
 extern uint32_t songSampleRate();
 extern uint32_t songSamplesPlayed();
+extern uint32_t songLengthSamples();
 
 extern bool convertSong(std::string &src, std::string &dst);
 

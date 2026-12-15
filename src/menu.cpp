@@ -608,6 +608,9 @@ void resultsScreen(Results *results, bool fail)
     oamClear(&oamMain, 0, 0);
     oamUpdate(&oamMain);
 
+    // Top screen: settlement Miku art (256x192 BGR555)
+    showResultsTop();
+
     // Clear the bottom screen and free any prior result sprites
     freeResultGfx();
     oamClear(&oamSub, 0, 0);
@@ -759,5 +762,6 @@ void resultsScreen(Results *results, bool fail)
     oamUpdate(&oamSub);
     freeResultGfx();
     consoleClear();
+    hideMenuBackground();
     retryMenu();
 }
